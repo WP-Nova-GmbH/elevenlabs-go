@@ -9,10 +9,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -39,6 +43,7 @@ type QueryFunc func(*url.Values)
 // context is fixed and is set to context.Background().
 type Client struct {
 	baseURL    string
+	wsBaseURL  string // WebSocket base URL (if empty, will be derived from baseURL by converting https:// to wss://)
 	apiKey     string
 	httpClient *http.Client
 	ctx        context.Context
@@ -95,13 +100,25 @@ func SetTimeout(timeout time.Duration) {
 // It returns a pointer to a newly created Client.
 func NewClient(ctx context.Context, apiKey string, reqTimeout time.Duration) *Client {
 	return &Client{
-		baseURL: elevenlabsBaseURL,
-		apiKey:  apiKey,
+		baseURL:   elevenlabsBaseURL,
+		wsBaseURL: "", // Will be auto-derived from baseURL if not set
+		apiKey:    apiKey,
 		httpClient: &http.Client{
 			Timeout: reqTimeout,
 		},
 		ctx: ctx,
 	}
+}
+
+// SetWebSocketBaseURL sets the WebSocket base URL for the client.
+// If not set, the WebSocket base URL will be automatically derived from the HTTP base URL
+// by converting https:// to wss://.
+//
+// This is useful when the WebSocket endpoint will be later moved to a different base URL than the HTTP API.
+func (c *Client) SetWebSocketBaseURL(wsBaseURL string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.wsBaseURL = wsBaseURL
 }
 
 func (c *Client) doRequest(ctx context.Context, RespBodyWriter io.Writer, method, url string, bodyBuf io.Reader, contentType string, queries ...QueryFunc) error {
@@ -229,6 +246,95 @@ func PageSize(n int) QueryFunc {
 func StartAfter(id string) QueryFunc {
 	return func(q *url.Values) {
 		q.Add("start_after_history_item_id", id)
+	}
+}
+
+// ModelID returns a QueryFunc that sets the WebSocket query 'model_id' to a given value.
+// It is meant to be used with ConnectWebSocket to specify the model ID for text-to-speech generation.
+func ModelID(modelID string) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("model_id", modelID)
+	}
+}
+
+// LanguageCode returns a QueryFunc that sets the WebSocket query 'language_code' to a given ISO 639-1 language code.
+// It is meant to be used with ConnectWebSocket to specify the language for specific models.
+func LanguageCode(code string) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("language_code", code)
+	}
+}
+
+// EnableLogging returns a QueryFunc that sets the WebSocket query 'enable_logging' to a given value.
+// It is meant to be used with ConnectWebSocket to control whether logging of the request is enabled.
+// Defaults to true if not specified.
+func EnableLogging(enable bool) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("enable_logging", fmt.Sprint(enable))
+	}
+}
+
+// EnableSSMLParsing returns a QueryFunc that sets the WebSocket query 'enable_ssml_parsing' to a given value.
+// It is meant to be used with ConnectWebSocket to control whether SSML parsing is enabled.
+// Defaults to false if not specified.
+func EnableSSMLParsing(enable bool) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("enable_ssml_parsing", fmt.Sprint(enable))
+	}
+}
+
+// InactivityTimeout returns a QueryFunc that sets the WebSocket query 'inactivity_timeout' to a given value in seconds.
+// It is meant to be used with ConnectWebSocket to set the timeout for inactivity before the context is closed.
+// Defaults to 20 seconds if not specified. Can be up to 180 seconds.
+func InactivityTimeout(seconds int) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("inactivity_timeout", fmt.Sprint(seconds))
+	}
+}
+
+// SyncAlignment returns a QueryFunc that sets the WebSocket query 'sync_alignment' to a given value.
+// It is meant to be used with ConnectWebSocket to control whether timing data is included with every audio chunk.
+// Defaults to false if not specified.
+func SyncAlignment(enable bool) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("sync_alignment", fmt.Sprint(enable))
+	}
+}
+
+// AutoMode returns a QueryFunc that sets the WebSocket query 'auto_mode' to a given value.
+// It is meant to be used with ConnectWebSocket to reduce latency by disabling chunk schedule and buffers.
+// Recommended for full sentences/phrases. Defaults to false if not specified.
+func AutoMode(enable bool) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("auto_mode", fmt.Sprint(enable))
+	}
+}
+
+// ApplyTextNormalization returns a QueryFunc that sets the WebSocket query 'apply_text_normalization' to a given value.
+// It is meant to be used with ConnectWebSocket to control text normalization with three modes: 'auto', 'on', and 'off'.
+// When set to 'auto', the system will automatically decide whether to apply text normalization (e.g., spelling out numbers).
+// With 'on', text normalization will always be applied, while with 'off', it will be skipped.
+// Defaults to 'auto' if not specified.
+func ApplyTextNormalization(mode string) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("apply_text_normalization", mode)
+	}
+}
+
+// Seed returns a QueryFunc that sets the WebSocket query 'seed' to a given value.
+// It is meant to be used with ConnectWebSocket to specify a seed for deterministic sampling.
+// If specified, the system will best-effort sample deterministically. Integer between 0 and 4294967295.
+func Seed(seed int) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("seed", fmt.Sprint(seed))
+	}
+}
+
+// Authorization returns a QueryFunc that sets the WebSocket query 'authorization' to a given bearer token.
+// It is meant to be used with ConnectWebSocket to provide an authorization bearer token.
+func Authorization(token string) QueryFunc {
+	return func(q *url.Values) {
+		q.Add("authorization", token)
 	}
 }
 
@@ -528,8 +634,10 @@ func (c *Client) GetHistory(queries ...QueryFunc) (GetHistoryResponse, NextHisto
 	}
 
 	nextPageFunc := func(qf ...QueryFunc) (GetHistoryResponse, NextHistoryPageFunc, error) {
-		//TODO copy to new slice to avoid unexpected issues if query changes after few calls.
-		qf = append(queries, append(qf, StartAfter(historyResp.LastHistoryItemId))...)
+		// Copy queries to a new slice to avoid unexpected issues if query changes after few calls.
+		queriesCopy := make([]QueryFunc, len(queries))
+		copy(queriesCopy, queries)
+		qf = append(queriesCopy, append(qf, StartAfter(historyResp.LastHistoryItemId))...)
 		return c.GetHistory(qf...)
 	}
 	return historyResp, nextPageFunc, nil
@@ -637,4 +745,122 @@ func (c *Client) GetUser() (User, error) {
 	}
 
 	return user, nil
+}
+
+// ConnectWebSocket establishes a WebSocket connection to the ElevenLabs API.
+//
+// It takes a context.Context argument that can be used to cancel the connection attempt,
+// and a string argument representing the WebSocket endpoint path or full URL.
+// If the endpointPath starts with "wss://" or "ws://", it will be used as a full URL.
+// Otherwise, it will be treated as a relative path (e.g., "/text-to-speech/{voiceId}/stream-input")
+// and appended to the WebSocket base URL.
+//
+// It accepts an optional list of QueryFunc 'queries' to modify the request with query parameters
+// such as model_id, language_code, output_format, etc. See the WebSocket query parameter functions
+// (ModelID, LanguageCode, OutputFormat, etc.) for available options.
+//
+// It returns a Conn object that can be used to read and write WebSocket messages, or an error.
+// The returned Conn can be used with NewConnHandler to set up event handlers for server events.
+//
+// The connection uses the same API key and base URL configuration as the Client.
+func (c *Client) ConnectWebSocket(ctx context.Context, endpointPath string, queries ...QueryFunc) (*Conn, error) {
+	c.mu.RLock()
+	apiKey := c.apiKey
+	baseURL := c.baseURL
+	wsBaseURL := c.wsBaseURL
+	c.mu.RUnlock()
+
+	var wsURL string
+
+	// Check if endpointPath is already a full URL
+	if strings.HasPrefix(endpointPath, "wss://") || strings.HasPrefix(endpointPath, "ws://") {
+		wsURL = endpointPath
+	} else {
+		// Use WebSocket base URL if set, otherwise derive from HTTP base URL
+		if wsBaseURL == "" {
+			// Convert https:// to wss:// for WebSocket URL
+			wsURL = strings.Replace(baseURL, "https://", "wss://", 1)
+		} else {
+			wsURL = wsBaseURL
+		}
+
+		// Ensure endpoint path starts with /
+		if !strings.HasPrefix(endpointPath, "/") {
+			wsURL += "/"
+		}
+		wsURL += endpointPath
+	}
+
+	// Parse URL to add query parameters
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid WebSocket URL: %w", err)
+	}
+
+	// Apply query functions
+	q := u.Query()
+	for _, qf := range queries {
+		qf(&q)
+	}
+	u.RawQuery = q.Encode()
+	wsURL = u.String()
+
+	// Set up request headers with authentication
+	headers := http.Header{}
+	if apiKey != "" {
+		headers.Set("xi-api-key", apiKey)
+	}
+
+	// Create WebSocket dialer
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+	}
+
+	// Establish WebSocket connection
+	wsConn, resp, err := dialer.DialContext(ctx, wsURL, headers)
+	if err != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, fmt.Errorf("failed to establish WebSocket connection: %w", err)
+	}
+
+	// Validate that we actually got a connection
+	if wsConn == nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, fmt.Errorf("WebSocket connection is nil after establishment")
+	}
+
+	statusCode := 0
+	if resp != nil {
+		statusCode = resp.StatusCode
+		// Check if the status code indicates an error
+		// Status code 101 (Switching Protocols) is the expected response for WebSocket upgrades
+		// Accept 101 and 2xx status codes as success
+		if statusCode != 101 && (statusCode < 200 || statusCode >= 300) {
+			wsConn.Close()
+			resp.Body.Close()
+			return nil, fmt.Errorf("WebSocket handshake failed with status code %d", statusCode)
+		}
+	}
+
+	// Create and return Conn wrapper
+	baseLogger := slog.With("component", "Conn")
+	instanceID := fmt.Sprintf("conn-%d", time.Now().UnixNano())
+	bufferedLogger := NewBufferedLogger("Conn", instanceID, baseLogger)
+
+	conn := &Conn{
+		logger:   bufferedLogger,
+		conn:     wsConn,
+		response: resp,
+	}
+
+	// Basic validation - ensure the connection object is valid
+	if conn.conn == nil {
+		return nil, fmt.Errorf("WebSocket connection is nil in Conn wrapper")
+	}
+
+	return conn, nil
 }

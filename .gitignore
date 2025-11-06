@@ -2,3 +2,7 @@
 .DS_Store
 coverage.out
 .env
+debug_*.wav
+test_*.py
+test_*.sh
+*.test
