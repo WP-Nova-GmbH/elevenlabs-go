@@ -22,6 +22,8 @@ To make a clear seperation between the package versions they are labeld like thi
 
 And here is the feature overview so you can decide what version to use :).
 
+### REST API Features
+
 | Feature                 | v0.1.X | v.0.2.X | v0.3.X |
 | ----------------------- | :----: | :-----: | :----: |
 | TextToSpeech            |  [ ]   |   [x]   |   [ ]  |
@@ -45,6 +47,20 @@ And here is the feature overview so you can decide what version to use :).
 | GetSubscription         |  [x]   |   [ ]   |   [ ]  |
 | GetUser                 |  [x]   |   [ ]   |   [ ]  |
 | SpeechToText            |  [ ]   |   [ ]   |   [x]  |
+
+### Realtime Websocket Features
+
+| Feature                     | v0.1.X | v.0.2.X | v0.3.X |
+| --------------------------- | :----: | :-----: | :----: |
+| TextToSpeech                |  [ ]   |   [ ]   |   [x]  |
+| TextToSpeech Multi-Context  |  [ ]   |   [ ]   |   [ ]  |
+| SpeechToText                |  [ ]   |   [ ]   |   [x]  |
+
+### TODO Features
+
+This is the list of features that are planned to be implemented in the future:
+
+- [ ] TextToSpeech Multi-Context
 
 ## Installation
 
@@ -212,18 +228,18 @@ The `TextToSpeechRequest` struct has been updated to match the latest ElevenLabs
 
 ```go
 type TextToSpeechRequest struct {
-	Text                            string                           `json:"text"`
-	ModelID                         string                           `json:"model_id,omitempty"`
-	LanguageCode                    string                           `json:"language_code,omitempty"`
-	PronunciationDictionaryLocators []PronunciationDictionaryLocator `json:"pronunciation_dictionary_locators,omitempty"`
-	Seed                            int                              `json:"seed,omitempty"`
-	PreviousText                    string                           `json:"previous_text,omitempty"`
-	NextText                        string                           `json:"next_text,omitempty"`
-	PreviousRequestIds              []string                         `json:"previous_request_ids,omitempty"`
-	NextRequestIds                  []string                         `json:"next_request_ids,omitempty"`
-	ApplyTextNormalization          bool                             `json:"apply_text_normalization,omitempty"`
-	ApplyLanguageTextNormalization  bool                             `json:"apply_language_text_normalization,omitempty"`
-	VoiceSettings                   *VoiceSettings                   `json:"voice_settings,omitempty"`
+ Text                            string                           `json:"text"`
+ ModelID                         string                           `json:"model_id,omitempty"`
+ LanguageCode                    string                           `json:"language_code,omitempty"`
+ PronunciationDictionaryLocators []PronunciationDictionaryLocator `json:"pronunciation_dictionary_locators,omitempty"`
+ Seed                            int                              `json:"seed,omitempty"`
+ PreviousText                    string                           `json:"previous_text,omitempty"`
+ NextText                        string                           `json:"next_text,omitempty"`
+ PreviousRequestIds              []string                         `json:"previous_request_ids,omitempty"`
+ NextRequestIds                  []string                         `json:"next_request_ids,omitempty"`
+ ApplyTextNormalization          bool                             `json:"apply_text_normalization,omitempty"`
+ ApplyLanguageTextNormalization  bool                             `json:"apply_language_text_normalization,omitempty"`
+ VoiceSettings                   *VoiceSettings                   `json:"voice_settings,omitempty"`
 }
 ```
 
@@ -280,15 +296,15 @@ The response structure includes:
 
 ```go
 type TextToSpeechWithTimestampsResponse struct {
-	AudioBase64         string        `json:"audio_base64"`
-	Alignment           AlignmentInfo `json:"alignment"`
-	NormalizedAlignment AlignmentInfo `json:"normalized_alignment"`
+ AudioBase64         string        `json:"audio_base64"`
+ Alignment           AlignmentInfo `json:"alignment"`
+ NormalizedAlignment AlignmentInfo `json:"normalized_alignment"`
 }
 
 type AlignmentInfo struct {
-	Characters                 []string  `json:"characters"`
-	CharacterStartTimesSeconds []float64 `json:"character_start_times_seconds"`
-	CharacterEndTimesSeconds   []float64 `json:"character_end_times_seconds"`
+ Characters                 []string  `json:"characters"`
+ CharacterStartTimesSeconds []float64 `json:"character_start_times_seconds"`
+ CharacterEndTimesSeconds   []float64 `json:"character_end_times_seconds"`
 }
 ```
 

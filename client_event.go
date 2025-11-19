@@ -1,16 +1,106 @@
 package elevenlabs
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 )
 
-// ClientEventType specifies the events a client can send in a websocket connection
+// ClientEventType specifies the events a client can send in a websocket connection.
 type ClientEventType string
 
+// AudioType specifies the audio format type.
+type AudioType string
+
+// SupportedSTTSampleRates specifies the supported sample rates for an audio chunk in Hz
+// in a realtime spech-to-text 11labs scribe session.
+var SupportedSTTSampleRates = map[int]bool{
+	8000:  true,
+	16000: true,
+	22050: true,
+	24000: true,
+	44100: true,
+	48000: true,
+}
+
+// SupportedSTTAudioFormats specifies the supported audio formats for an audio chunk in a
+// realtime spech-to-text 11labs scribe session.
+var SupportedSTTAudioFormats = map[AudioType]bool{
+	AudioTypePCM_8000:  true,
+	AudioTypePCM_16000: true,
+	AudioTypePCM_22050: true,
+	AudioTypePCM_24000: true,
+	AudioTypePCM_44100: true,
+	AudioTypePCM_48000: true,
+	AudioTypeULAW_8000: true,
+}
+
+// SupportedTTSAudioFormats specifies the supported audio formats for an audio chunk in a
+// realtime text-to-speech 11labs session.
+var SupportedTTSAudioFormats = map[AudioType]bool{
+	AudioTypePCM_8000:       true,
+	AudioTypePCM_16000:      true,
+	AudioTypePCM_22050:      true,
+	AudioTypePCM_44100:      true,
+	AudioTypePCM_48000:      true,
+	AudioTypeMP3_22050_32:   true,
+	AudioTypeMP3_44100_32:   true,
+	AudioTypeMP3_44100_64:   true,
+	AudioTypeMP3_44100_96:   true,
+	AudioTypeMP3_44100_128:  true,
+	AudioTypeMP3_44100_192:  true,
+	AudioTypeULAW_8000:      true,
+	AudioTypeALWA_8000:      true,
+	AudioTypeOpus_48000_32:  true,
+	AudioTypeOpus_48000_64:  true,
+	AudioTypeOpus_48000_96:  true,
+	AudioTypeOpus_48000_128: true,
+	AudioTypeOpus_48000_192: true,
+}
+
+// Audio formats for supported by 11lab clients
 const (
+	AudioTypePCM_8000       AudioType = "pcm_8000"
+	AudioTypePCM_16000      AudioType = "pcm_16000"
+	AudioTypePCM_22050      AudioType = "pcm_22050"
+	AudioTypePCM_24000      AudioType = "pcm_24000"
+	AudioTypePCM_44100      AudioType = "pcm_44100"
+	AudioTypePCM_48000      AudioType = "pcm_48000"
+	AudioTypeMP3_22050_32   AudioType = "mp3_22050_32"
+	AudioTypeMP3_44100_32   AudioType = "mp3_44100_32"
+	AudioTypeMP3_44100_64   AudioType = "mp3_44100_64"
+	AudioTypeMP3_44100_96   AudioType = "mp3_44100_96"
+	AudioTypeMP3_44100_128  AudioType = "mp3_44100_128"
+	AudioTypeMP3_44100_192  AudioType = "mp3_44100_192"
+	AudioTypeULAW_8000      AudioType = "ulaw_8000"
+	AudioTypeALWA_8000      AudioType = "alaw_8000"
+	AudioTypeOpus_48000_32  AudioType = "opus_48000_32"
+	AudioTypeOpus_48000_64  AudioType = "opus_48000_64"
+	AudioTypeOpus_48000_96  AudioType = "opus_48000_96"
+	AudioTypeOpus_48000_128 AudioType = "opus_48000_128"
+	AudioTypeOpus_48000_192 AudioType = "opus_48000_192"
+)
+
+var TTSClientEvents = map[ClientEventType]bool{
+	ClientEventTypeInitializeConnection: true,
+	ClientEventTypeSendText:             true,
+	ClientEventTypeCloseConnection:      true,
+}
+
+var STTClientEvents = map[ClientEventType]bool{
+	ClientEventTypeInputAudioChunk: true,
+}
+
+// Event definitions for 11lab clients
+const (
+	// TTS events
 	ClientEventTypeInitializeConnection ClientEventType = "initializeConnection"
 	ClientEventTypeSendText             ClientEventType = "sendText"
 	ClientEventTypeCloseConnection      ClientEventType = "closeConnection"
+
+	// Scribe events
+	ClientEventTypeInputAudioChunk ClientEventType = "input_audio_chunk"
 )
 
 // ClientEvent is the interface for client event.
@@ -30,6 +120,9 @@ func (b *clientEventBase) ClientEventType() ClientEventType {
 	return b.eventType
 }
 
+// GenerationConfig is the configuration for audio generation on 11labs server during tts.
+// It mainly holds the 'chunk_length_schedule' that is simple scheduler that defines the
+// exact timing when text is commited for an audio generation to the llm.
 type GenerationConfig struct {
 	ChunkLengthSchedule *[]float64 `json:"chunk_length_schedule,omitempty"`
 }
@@ -55,24 +148,30 @@ func WithVoiceSettings(vs *VoiceSettings) InitializeConnectionOption {
 	}
 }
 
+// WithGenerationConfig sets the configuration that specifies how text is commited to
+// 11labs llm to generate audio.
 func WithGenerationConfig(gc *GenerationConfig) InitializeConnectionOption {
 	return func(e *InitializeConnectionEvent) {
 		e.GenerationConfig = gc
 	}
 }
 
+// WithPronunciationDictionaryLocators sets the configuration for the pronunciation dictionaries
+// used during audio generation
 func WithPronunciationDictionaryLocators(locators []PronunciationDictionaryLocator) InitializeConnectionOption {
 	return func(e *InitializeConnectionEvent) {
 		e.PronunciationDictionaryLocators = &locators
 	}
 }
 
+// WithXiApiKey sets the xi-api-key used for authentication
 func WithXiApiKey(key string) InitializeConnectionOption {
 	return func(e *InitializeConnectionEvent) {
 		e.XiApiKey = &key
 	}
 }
 
+// WithAuthorization sets the authorization token used for authentication
 func WithAuthorization(auth string) InitializeConnectionOption {
 	return func(e *InitializeConnectionEvent) {
 		e.Authorization = &auth
@@ -126,6 +225,7 @@ func NewCloseConnectionEvent() *CloseConnectionEvent {
 	}
 }
 
+// ClientEventType returns the client event of this object
 func (e CloseConnectionEvent) ClientEventType() ClientEventType {
 	return ClientEventTypeCloseConnection
 }
@@ -144,12 +244,11 @@ func (e *CloseConnectionEvent) MarshalJSON() ([]byte, error) {
 // Use SetText() and ClearText() for simple mode, or ClearTextHistory() for streaming mode.
 type SendTextEvent struct {
 	clientEventBase
-	// streamingMode enables streaming behavior where fullText is maintained separately from Text
 	streamingMode bool
-	// fullText maintains the complete/absolute text accumulated from all chunks (in streaming mode).
-	// This is built up incrementally and can be recalled using GetFullText().
-	fullText             string
-	Text                 string            `json:"text,omitempty"` // The text that will be sent
+	// fullText maintains the complete text accumulated from all chunks during streaming
+	fullText string
+	// The text that will be sent.
+	Text                 string            `json:"text,omitempty"`
 	TryTriggerGeneration *bool             `json:"try_trigger_generation,omitempty"`
 	VoiceSettings        *VoiceSettings    `json:"voice_settings,omitempty"`
 	GenerationConfig     *GenerationConfig `json:"generation_config,omitempty"`
@@ -158,24 +257,29 @@ type SendTextEvent struct {
 
 type SendTextOption func(*SendTextEvent)
 
+// WithTryTriggerGeneration sets whether to try triggering generation on the server with
+// this text event.
 func WithTryTriggerGeneration(ttg bool) SendTextOption {
 	return func(e *SendTextEvent) {
 		e.TryTriggerGeneration = &ttg
 	}
 }
 
+// WithSendTextVoiceSettings sets the configuration for the used voice in stt.
 func WithSendTextVoiceSettings(vs *VoiceSettings) SendTextOption {
 	return func(e *SendTextEvent) {
 		e.VoiceSettings = vs
 	}
 }
 
+// WithSendTextGenerationConfig sets the generation configuration for audio generation.
 func WithSendTextGenerationConfig(gc *GenerationConfig) SendTextOption {
 	return func(e *SendTextEvent) {
 		e.GenerationConfig = gc
 	}
 }
 
+// WithFlush sets wether to flush the current text buffer on the server with this event.
 func WithFlush(flush bool) SendTextOption {
 	return func(e *SendTextEvent) {
 		e.Flush = &flush
@@ -218,18 +322,23 @@ func NewSendTextEvent(opts ...SendTextOption) *SendTextEvent {
 	return event
 }
 
-// StreamChunk sets the chunk to send and updates the full text internally.
-// In streaming mode: sets Text to the chunk (for sending) and appends to fullText (for recall).
-// In non-streaming mode: sets both fullText and Text to the chunk.
+// ClientEventType returns the client event of this object
+func (e *SendTextEvent) ClientEventType() ClientEventType {
+	return ClientEventTypeSendText
+}
+
+// SetTextChunk sets the text for the next chunk beiing sent on a conn.SendEvent() call.
+// In streamingMode: appends the chunk to an internal fullText (for recalls).
+// In none-streamingMode: sets both fullText and Text to the chunk.
 //
 // Example (streaming mode):
 //
 //	event := NewSendTextEvent(WithStreamingMode(true))
-//	event.StreamChunk("First")           // fullText="First", Text="First"
-//	conn.SendMessage(ctx, event)         // Sends "First"
-//	event.StreamChunk(" message")        // fullText="First message", Text=" message"
-//	conn.SendMessage(ctx, event)         // Sends " message"
-func (e *SendTextEvent) StreamChunk(chunk string) {
+//	event.SetTextChunk("First")		// fullText="First", Text="First"
+//	conn.SendEvent(ctx, event)		// Sends "First"
+//	event.SetTextChunk(" message")		// fullText="First message", Text=" message"
+//	conn.SendEvent(ctx, event)		// Sends " message"
+func (e *SendTextEvent) SetTextChunk(chunk string) {
 	if e.streamingMode {
 		e.fullText += chunk
 		e.Text = chunk // Send only the chunk, fullText maintained separately
@@ -247,16 +356,16 @@ func (e *SendTextEvent) StreamChunk(chunk string) {
 //
 //	event := NewSendTextEvent()
 //	event.SetText("Complete text")  // Sets both Text and fullText
-//	conn.SendMessage(ctx, event)
+//	conn.SendEvent(ctx, event)
 //
 // Example (streaming mode - resending):
 //
 //	event := NewSendTextEvent(WithStreamingMode(true))
 //	event.StreamChunk("Hello")
 //	event.StreamChunk(" world")
-//	conn.SendMessage(ctx, event)                    // Sends " world"
+//	conn.SendEvent(ctx, event)                      // Sends " world"
 //	event.SetText("Full: " + event.GetFullText())   // Update Text for resend (fullText preserved)
-//	conn.SendMessage(ctx, event)                    // Resends "Full: Hello world"
+//	conn.SendEvent(ctx, event)                      // Resends "Full: Hello world"
 func (e *SendTextEvent) SetText(text string) {
 	e.Text = text
 	if !e.streamingMode {
@@ -282,7 +391,7 @@ func (e *SendTextEvent) SetText(text string) {
 //	event.StreamChunk(" world")
 //	event.ClearText()  // Text="", fullText="Hello world" (preserved)
 //	event.SetText(event.GetFullText())  // Set Text to full text for resend
-//	conn.SendMessage(ctx, event)  // Sends "Hello world"
+//	conn.SendEvent(ctx, event)  // Sends "Hello world"
 func (e *SendTextEvent) ClearText() {
 	e.Text = ""
 	if !e.streamingMode {
@@ -320,4 +429,111 @@ func (e *SendTextEvent) Reset() {
 // In non-streaming mode: returns the same as Text.
 func (e *SendTextEvent) GetFullText() string {
 	return e.fullText
+}
+
+// InputAudioChunkEvent is the event object for sending audio chunks to the server for realtime
+// transcription.
+type InputAudioChunkEvent struct {
+	clientEventBase
+	MessageType string `json:"message_type"` // should always be "input_audio_chunk"
+	AudioBase64 string `json:"audio_base_64"`
+	Commit      bool   `json:"commit"`
+	SampleRate  int    `json:"sample_rate"`
+}
+
+type InputAudioChunkOption func(*InputAudioChunkEvent) error
+
+// WithCommit triggers a transcription event after the audio chunk is received.
+func WithCommit(commit bool) InputAudioChunkOption {
+	return func(e *InputAudioChunkEvent) error {
+		e.Commit = commit
+
+		return nil
+	}
+}
+
+// WithSampleRate sets the sample rate of the audio in Hz.
+func WithSampleRate(sampleRate int) InputAudioChunkOption {
+	return func(e *InputAudioChunkEvent) error {
+		e.SampleRate = sampleRate
+
+		return nil
+	}
+}
+
+// WithAudioBase64 sets an initial base64 encoded audio chunk when event is created
+func WithAudioBase64(audioBase64 string) InputAudioChunkOption {
+	return func(e *InputAudioChunkEvent) error {
+		if audioBase64 == "" {
+			return errors.New("audioBase64 cannot be empty if explicit set")
+		}
+
+		// Validate base64 audio chunk
+		_, err := base64.StdEncoding.DecodeString(audioBase64)
+		if err != nil {
+			return fmt.Errorf("invalid base64 data: %w", err)
+		}
+
+		e.AudioBase64 = audioBase64
+		return nil
+	}
+}
+
+// NewInputAudioChunkEvent creates a new 11labs conform 'input_audio_chunk' event object
+// for a realtime transcription session
+func NewInputAudioChunkEvent(opts ...InputAudioChunkOption) (*InputAudioChunkEvent, error) {
+	event := &InputAudioChunkEvent{
+		clientEventBase: clientEventBase{
+			eventType: ClientEventTypeInputAudioChunk,
+		},
+		MessageType: string(ClientEventTypeInputAudioChunk),
+		AudioBase64: "",
+		Commit:      false,
+		SampleRate:  0,
+	}
+
+	for _, opt := range opts {
+		if err := opt(event); err != nil {
+			return nil, err
+		}
+	}
+
+	return event, nil
+}
+
+// ClientEventType returns the client event of this object
+func (e *InputAudioChunkEvent) ClientEventType() ClientEventType {
+	return ClientEventTypeInputAudioChunk
+}
+
+// SetAudioChunk sets the base64 encoded audio chunk beiing sent on a conn.SendEvent() call.
+func (e *InputAudioChunkEvent) SetAudioChunk(audioBase64 string) error {
+	if audioBase64 == "" {
+		return errors.New("audioBase64 cannot be empty if explicit set")
+	}
+
+	// Validate base64 audio chunk
+	_, err := base64.StdEncoding.DecodeString(audioBase64)
+	if err != nil {
+		return fmt.Errorf("invalid base64 data: %w", err)
+	}
+
+	e.AudioBase64 = audioBase64
+	return nil
+}
+
+// SetSampleRate sets the sample rate of the audio chunk being sent.
+func (e *InputAudioChunkEvent) SetSampleRate(sampleRate int) error {
+	if !SupportedSTTSampleRates[sampleRate] {
+		return errors.New("unsupported sample rate for stt audio chunk")
+	}
+
+	e.SampleRate = sampleRate
+	return nil
+}
+
+// SetCommit sets whether to commit the audio chunk for transcription.
+func (e *InputAudioChunkEvent) SetCommit(commit bool) error {
+	e.Commit = commit
+	return nil
 }
